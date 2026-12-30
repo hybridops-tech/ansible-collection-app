@@ -10,7 +10,7 @@
     test_group: "{{ lookup('pipe', 'id -gn') }}"
     test_attachment_sha256: 86f1467727e76f3a1996cb78966d341b82e9982c5de4050373ed80f3defee7e5
     test_qemu_template:
-      qemu_path: /bin/true
+      qemu_path: "{{ test_root }}/qemu-fixture"
     gns3_images_port: "{{ test_port }}"
     gns3_images_username: gns3
     gns3_images_password: test-only-password
@@ -77,6 +77,14 @@
             dest: "{{ gns3_images_attachment_dir }}/{{ gns3_images_items[2].attachment_sha256 }}"
             content: selected-disk-fixture
             mode: "0600"
+
+        - name: Create executable QEMU fixture
+          ansible.builtin.copy:
+            dest: "{{ test_qemu_template.qemu_path }}"
+            content: |
+              #!/bin/sh
+              exit 0
+            mode: "0700"
 
         - name: Install QEMU fixture
           ansible.builtin.include_role:
