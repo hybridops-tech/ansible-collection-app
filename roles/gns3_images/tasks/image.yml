@@ -24,17 +24,8 @@
 - name: Check for an installed GNS3 attachment
   vars:
     installed_filename: "{{ gns3_image.target_filename | default(gns3_image_source_name) }}"
-  when:
-    - gns3_image.attachment_sha256 is defined
-    - gns3_image_source_name is match('(?i)^.+\.(qcow2|iso)$')
-    - installed_filename is match('(?i)^.+\.(qcow2|iso)$')
+  when: gns3_image.attachment_sha256 is defined
   block:
-    - name: Validate attachment destination
-      ansible.builtin.assert:
-        that:
-          - installed_filename | basename == installed_filename
-        fail_msg: "Choose a safe QCOW2 or ISO filename for this attachment."
-
     - name: Read installed attachment checksum
       ansible.builtin.stat:
         path: "{{ gns3_images_qemu_dir }}/{{ installed_filename }}"

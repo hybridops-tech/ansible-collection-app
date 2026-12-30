@@ -42,14 +42,19 @@
   when: item.type | default('qemu') == 'qemu'
 
 - name: Validate GNS3 image attachments
+  vars:
+    attachment_source: "{{ item.filename | default('') }}"
+    attachment_target: "{{ item.target_filename | default(attachment_source) }}"
   ansible.builtin.assert:
     that:
       - item.attachment_sha256 is match('^[0-9a-f]{64}$')
       - item.type | default('qemu') == 'qemu'
-      - item.filename is defined
+      - attachment_source is match('(?i)^.+\.(qcow2|iso)$')
+      - attachment_target | basename == attachment_target
+      - (attachment_target | splitext | last | lower) == (attachment_source | splitext | last | lower)
       - item.checksum is not defined
       - gns3_images_attachment_dir | default('') | length > 0
-    fail_msg: "Choose a QEMU attachment with a verified SHA-256 digest."
+    fail_msg: "Choose a QCOW2 or ISO attachment with matching filenames and a verified SHA-256 digest."
   loop: "{{ gns3_images_items }}"
   loop_control:
     label: "{{ item.name | default('invalid image') }}"
