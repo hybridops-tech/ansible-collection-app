@@ -1,6 +1,72 @@
 ---
+- name: Resolve GNS3 image source
+  ansible.builtin.set_fact:
+    gns3_image_type: >-
+      {{ 'iou' if gns3_image.type | default('qemu') in ['iou', 'iol'] else 'qemu' }}
+    gns3_image_source_name: "{{ gns3_image.filename | default(gns3_image.name | default('image-download')) }}"
+    gns3_image_template_name: >-
+      {{
+        gns3_image.label
+        | default(
+            gns3_image.name
+            | default('GNS3 image')
+            | regex_replace('(?i)\.(tar\.gz|tgz|zip|gz)$', '')
+          )
+      }}
+
+- name: Validate resolved GNS3 image source
+  ansible.builtin.assert:
+    that:
+      - gns3_image_source_name | basename == gns3_image_source_name
+      - gns3_image_template_name | string | trim | length > 0
+    fail_msg: "GNS3 image source names must be safe filenames and template names must not be empty."
+
+- name: Check for an installed GNS3 attachment
+  vars:
+    installed_filename: "{{ gns3_image.target_filename | default(gns3_image_source_name) }}"
+  when:
+    - gns3_image.attachment_sha256 is defined
+    - gns3_image_source_name is match('(?i)^.+\.(qcow2|iso)$')
+    - installed_filename is match('(?i)^.+\.(qcow2|iso)$')
+  block:
+    - name: Validate attachment destination
+      ansible.builtin.assert:
+        that:
+          - installed_filename | basename == installed_filename
+        fail_msg: "Choose a safe QCOW2 or ISO filename for this attachment."
+
+    - name: Read installed attachment checksum
+      ansible.builtin.stat:
+        path: "{{ gns3_images_qemu_dir }}/{{ installed_filename }}"
+        follow: false
+        checksum_algorithm: sha256
+      register: gns3_image_installed_attachment
+
+    - name: Protect an existing disk from replacement
+      ansible.builtin.assert:
+        that:
+          - gns3_image_installed_attachment.stat.isreg | default(false)
+          - gns3_image_installed_attachment.stat.size | default(0) > 0
+          - gns3_image_installed_attachment.stat.checksum | default('') == gns3_image.attachment_sha256
+        fail_msg: "An installed GNS3 disk has the same name but does not match the selected attachment."
+      when: gns3_image_installed_attachment.stat.exists
+
+- name: Resolve whether the verified attachment can be reused
+  ansible.builtin.set_fact:
+    gns3_image_reuse_attachment: >-
+      {{ gns3_image.attachment_sha256 is defined and
+         gns3_image_installed_attachment.stat.exists | default(false) }}
+
+- name: Reuse the installed GNS3 attachment
+  ansible.builtin.set_fact:
+    gns3_image_filename: "{{ gns3_image.target_filename | default(gns3_image_source_name) }}"
+    gns3_image_secondary_payload_path: ""
+    gns3_image_secondary_filename: ""
+  when: gns3_image_reuse_attachment | bool
+
 - name: Acquire GNS3 image
   ansible.builtin.include_tasks: acquire.yml
+  when: not (gns3_image_reuse_attachment | bool)
 
 - name: Resolve GNS3 image declaration
   ansible.builtin.set_fact:
@@ -99,6 +165,7 @@
     owner: "{{ gns3_images_owner }}"
     group: "{{ gns3_images_group }}"
     mode: "{{ '0750' if gns3_image_type == 'iou' else '0640' }}"
+  when: not (gns3_image_reuse_attachment | bool)
   no_log: true
 
 - name: Install acquired GNS3 secondary disk

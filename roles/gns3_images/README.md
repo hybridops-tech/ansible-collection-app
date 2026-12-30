@@ -24,6 +24,14 @@ The role maps each payload to the GNS3 image directory and registers the
 template. `checksum` is optional; when supplied it must use
 `sha256:<64-hex-characters>` and applies to the downloaded source artifact.
 
+For a private controller attachment, use `attachment_sha256` instead of `url`
+and `checksum`. The role reads the file named by that digest from
+`gns3_images_attachment_dir`, transfers it over Ansible, and verifies it before
+installation. Set `filename` to the original QCOW2 or ISO name and optionally
+`target_filename` to the name referenced by the project. If that file is
+already installed, the role verifies its digest and reuses it without another
+transfer. A different file at that name is left unchanged.
+
 ```yaml
 gns3_images_items:
   - name: Alpine Linux

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-12-30
+
+### Fixed
+
+- Pin GNS3 2.2.64 for Ubuntu 22.04 and 24.04 and check both pins before publishing.
+- Check runtime commands and KVM access as the GNS3 service account.
+
+### Added
+
+- Accept checksum-verified QEMU disk attachments without replacing existing disks.
+
 ## [0.1.15] - 2026-11-26
 
 ### Changed

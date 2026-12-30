@@ -39,6 +39,9 @@ jobs:
             exit 1
           fi
 
+      - name: Verify GNS3 package pins are available
+        run: python .github/scripts/check-gns3-package-pins.py
+
       - name: Build collection
         run: |
           ansible-galaxy collection build

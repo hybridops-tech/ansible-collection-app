@@ -1,28 +1,11 @@
 ---
-- name: Resolve GNS3 image source
+- name: Resolve GNS3 image acquisition
   ansible.builtin.set_fact:
-    gns3_image_type: >-
-      {{ 'iou' if gns3_image.type | default('qemu') in ['iou', 'iol'] else 'qemu' }}
-    gns3_image_source_name: >-
-      {{ gns3_image.filename | default(gns3_image.name | default('image-download')) }}
-    gns3_image_template_name: >-
-      {{
-        gns3_image.label
-        | default(
-            gns3_image.name
-            | default('GNS3 image')
-            | regex_replace('(?i)\.(tar\.gz|tgz|zip|gz)$', '')
-          )
-      }}
     gns3_image_work_dir: >-
-      {{ gns3_images_cache_dir }}/{{ (gns3_image.url | hash('sha256'))[:16] }}
-
-- name: Validate resolved GNS3 image source
-  ansible.builtin.assert:
-    that:
-      - gns3_image_source_name | basename == gns3_image_source_name
-      - gns3_image_template_name | string | trim | length > 0
-    fail_msg: "GNS3 image source names must be safe filenames and template names must not be empty."
+      {{ gns3_images_cache_dir }}/{{ (gns3_image.url | default(gns3_image.attachment_sha256) | hash('sha256'))[:16] }}
+    gns3_image_expected_checksum: >-
+      {{ ('sha256:' ~ gns3_image.attachment_sha256) if gns3_image.attachment_sha256 is defined
+         else gns3_image.checksum | default('') }}
 
 - name: Reset GNS3 image work directory
   ansible.builtin.file:
@@ -46,7 +29,7 @@
     group: "{{ gns3_images_group }}"
     mode: "0600"
     timeout: "{{ gns3_image.timeout | default(900) }}"
-  when: "'mega.nz' not in gns3_image.url"
+  when: gns3_image.url is defined and 'mega.nz' not in gns3_image.url
   no_log: true
 
 - name: Download GNS3 image from MEGA
@@ -57,11 +40,40 @@
       - mega-get
       - "{{ gns3_image.url }}"
       - "{{ gns3_image_work_dir }}"
-  when: "'mega.nz' in gns3_image.url"
+  when: gns3_image.url is defined and 'mega.nz' in gns3_image.url
   changed_when: true
   no_log: true
 
-- name: Discover downloaded GNS3 image source
+- name: Copy selected GNS3 attachment from the controller
+  when: gns3_image.attachment_sha256 is defined
+  block:
+    - name: Inspect controller attachment
+      ansible.builtin.stat:
+        path: "{{ gns3_images_attachment_dir }}/{{ gns3_image.attachment_sha256 }}"
+        follow: false
+        get_checksum: false
+      delegate_to: localhost
+      become: false
+      register: gns3_image_attachment
+
+    - name: Require a private controller attachment
+      ansible.builtin.assert:
+        that:
+          - gns3_image_attachment.stat.isreg | default(false)
+          - gns3_image_attachment.stat.size | default(0) > 0
+          - gns3_image_attachment.stat.mode | default('') == '0600'
+        fail_msg: "The selected image is unavailable on the controller. Choose the file again."
+
+    - name: Transfer GNS3 attachment
+      ansible.builtin.copy:
+        src: "{{ gns3_images_attachment_dir }}/{{ gns3_image.attachment_sha256 }}"
+        dest: "{{ gns3_image_work_dir }}/{{ gns3_image_source_name }}"
+        owner: "{{ gns3_images_owner }}"
+        group: "{{ gns3_images_group }}"
+        mode: "0600"
+      no_log: true
+
+- name: Discover acquired GNS3 image source
   ansible.builtin.find:
     paths: "{{ gns3_image_work_dir }}"
     recurse: true
@@ -69,15 +81,15 @@
     hidden: true
   register: gns3_image_downloaded_files
 
-- name: Require one downloaded GNS3 image source
+- name: Require one acquired GNS3 image source
   ansible.builtin.assert:
     that:
       - gns3_image_downloaded_files.matched == 1
     fail_msg: >-
-      GNS3 image download must produce exactly one source file; found
+      GNS3 image acquisition must produce exactly one source file; found
       {{ gns3_image_downloaded_files.matched }} for {{ gns3_image_template_name }}.
 
-- name: Record downloaded GNS3 image source
+- name: Record acquired GNS3 image source
   ansible.builtin.set_fact:
     gns3_image_source_path: "{{ gns3_image_downloaded_files.files[0].path }}"
     gns3_image_is_archive: >-
@@ -87,10 +99,10 @@
         or gns3_image_source_name is match('(?i)^.*\.(tar\.gz|tgz|zip|gz)$')
       }}
 
-- name: Verify optional GNS3 image checksum
-  when: gns3_image.checksum is defined
+- name: Verify GNS3 image checksum
+  when: gns3_image_expected_checksum | length > 0
   block:
-    - name: Calculate downloaded GNS3 image checksum
+    - name: Calculate acquired GNS3 image checksum
       ansible.builtin.stat:
         path: "{{ gns3_image_source_path }}"
         checksum_algorithm: sha256
@@ -99,8 +111,8 @@
     - name: Require matching GNS3 image checksum
       ansible.builtin.assert:
         that:
-          - gns3_image_source_stat.stat.checksum == gns3_image.checksum | regex_replace('^sha256:', '')
-        fail_msg: "Downloaded GNS3 image checksum does not match its declaration."
+          - gns3_image_source_stat.stat.checksum == gns3_image_expected_checksum | regex_replace('^sha256:', '')
+        fail_msg: "GNS3 image checksum does not match its declaration."
 
 - name: Extract GNS3 image archive
   when: gns3_image_is_archive | bool
