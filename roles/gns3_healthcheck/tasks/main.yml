@@ -18,9 +18,24 @@
       - ansible_facts.services[gns3_healthcheck_service ~ '.service'].state == 'running'
     fail_msg: "The GNS3 server service is not running."
 
-- name: Check required runtime commands
+- name: Read GNS3 service account
   ansible.builtin.command:
     argv:
+      - systemctl
+      - show
+      - --property=User
+      - --value
+      - "{{ gns3_healthcheck_service }}.service"
+  register: gns3_healthcheck_unit_user
+  changed_when: false
+
+- name: Check required runtime commands as the GNS3 service account
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/runuser
+      - -u
+      - "{{ gns3_healthcheck_unit_user.stdout | trim | default('root', true) }}"
+      - --
       - /usr/bin/env
       - which
       - "{{ item }}"
@@ -41,12 +56,36 @@
     fail_msg: "Nested KVM is required but /dev/kvm is not available."
   when: gns3_healthcheck_require_kvm | bool
 
+- name: Check KVM permissions as the GNS3 service account
+  when: gns3_healthcheck_require_kvm | bool
+  block:
+    - name: Test access to the KVM device
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/runuser
+          - -u
+          - "{{ gns3_healthcheck_unit_user.stdout | trim | default('root', true) }}"
+          - --
+          - /usr/bin/test
+          - "{{ item }}"
+          - /dev/kvm
+      loop: [-r, -w]
+      register: gns3_healthcheck_kvm_access
+      changed_when: false
+      failed_when: false
+
+    - name: Require access to the KVM device
+      ansible.builtin.assert:
+        that:
+          - gns3_healthcheck_kvm_access.results | selectattr('rc', 'ne', 0) | list | length == 0
+        fail_msg: "The GNS3 service account cannot read and write /dev/kvm."
+
 - name: Check GNS3 data directories
   ansible.builtin.command:
     argv:
       - /usr/sbin/runuser
       - -u
-      - gns3
+      - "{{ gns3_healthcheck_unit_user.stdout | trim | default('root', true) }}"
       - --
       - /usr/bin/test
       - -w

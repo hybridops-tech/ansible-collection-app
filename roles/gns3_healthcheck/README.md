@@ -1,8 +1,9 @@
 # GNS3 health check
 
 Validate an installed GNS3 server without changing its persistent projects or
-images. The default check covers the service, API authentication, local compute,
-nested KVM, emulator commands and data directories.
+images. The default check covers the service, API authentication and local
+compute. Emulator commands, data directories and nested KVM access are checked
+as the account configured to run GNS3.
 
 Set `gns3_healthcheck_deep: true` to add a disposable VPCS lifecycle. The role
 removes the temporary project whether the check succeeds or fails.

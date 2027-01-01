@@ -1,5 +1,5 @@
 ---
-- name: Test unchanged GNS3 QEMU image path
+- name: Test GNS3 QEMU downloads and attachments
   hosts: localhost
   connection: local
   gather_facts: false
@@ -8,12 +8,16 @@
     test_port: 38081
     test_user: "{{ lookup('env', 'USER') }}"
     test_group: "{{ lookup('pipe', 'id -gn') }}"
+    test_attachment_sha256: 86f1467727e76f3a1996cb78966d341b82e9982c5de4050373ed80f3defee7e5
+    test_qemu_template:
+      qemu_path: "{{ test_root }}/qemu-fixture"
     gns3_images_port: "{{ test_port }}"
     gns3_images_username: gns3
     gns3_images_password: test-only-password
     gns3_images_qemu_dir: "{{ test_root }}/images/QEMU"
     gns3_images_iou_dir: "{{ test_root }}/images/IOU"
     gns3_images_cache_dir: "{{ test_root }}/cache"
+    gns3_images_attachment_dir: "{{ test_root }}/attachments"
     gns3_images_iourc_path: "{{ test_root }}/.iourc"
     gns3_images_owner: "{{ test_user }}"
     gns3_images_group: "{{ test_group }}"
@@ -24,10 +28,17 @@
         filename: test.qcow2
         checksum: sha256:29d6faff44b0ddebacf9eb661c41f1d025562cdd8a2560490d77cefeba2d8af2
         disk_type: hda
+        template: "{{ test_qemu_template }}"
       - name: BIGIP-11.6.0.0.0.401.ALL.qcow2.zip
         label: F5 BIG-IP 11.6
         type: qemu
         url: "http://127.0.0.1:{{ test_port }}/BIGIP-11.6.0.0.0.401.ALL.qcow2.zip"
+        template: "{{ test_qemu_template }}"
+      - name: Selected QEMU disk
+        filename: private.qcow2
+        target_filename: selected.qcow2
+        attachment_sha256: "{{ test_attachment_sha256 }}"
+        template: "{{ test_qemu_template }}"
 
   tasks:
     - name: Clear previous test data
@@ -42,7 +53,7 @@
           - "{{ playbook_dir }}/mock_gns3_api.py"
           - --port
           - "{{ test_port | string }}"
-      async: 120
+      async: 180
       poll: 0
       changed_when: true
       register: gns3_images_mock_api_job
@@ -55,13 +66,113 @@
 
     - name: Exercise QEMU image lifecycle
       block:
+        - name: Create private attachment directory
+          ansible.builtin.file:
+            path: "{{ gns3_images_attachment_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Create selected controller fixture
+          ansible.builtin.copy:
+            dest: "{{ gns3_images_attachment_dir }}/{{ gns3_images_items[2].attachment_sha256 }}"
+            content: selected-disk-fixture
+            mode: "0600"
+
+        - name: Create executable QEMU fixture
+          ansible.builtin.copy:
+            dest: "{{ test_qemu_template.qemu_path }}"
+            content: |
+              #!/bin/sh
+              exit 0
+            mode: "0700"
+
         - name: Install QEMU fixture
           ansible.builtin.include_role:
             name: hybridops.app.gns3_images
 
-        - name: Reconcile QEMU fixture
+        - name: Remove the controller copy of the installed attachment
+          ansible.builtin.file:
+            path: "{{ gns3_images_attachment_dir }}/{{ gns3_images_items[2].attachment_sha256 }}"
+            state: absent
+
+        - name: Reconcile QEMU fixture without the uploaded controller copy
           ansible.builtin.include_role:
             name: hybridops.app.gns3_images
+
+        - name: Reject an archive attachment at the installed filename
+          block:
+            - name: Declare an archive attachment
+              ansible.builtin.include_role:
+                name: hybridops.app.gns3_images
+              vars:
+                gns3_images_items:
+                  - name: Selected QEMU disk
+                    filename: private.qcow2.zip
+                    target_filename: selected.qcow2
+                    attachment_sha256: "{{ test_attachment_sha256 }}"
+
+            - name: Reject unexpected archive acceptance
+              ansible.builtin.fail:
+                msg: The archive attachment was accepted.
+          rescue:
+            - name: Confirm the archive attachment was rejected during validation
+              ansible.builtin.assert:
+                that:
+                  - >-
+                    ansible_failed_result.results[0].msg ==
+                    'Choose a QCOW2 or ISO attachment with matching filenames and a verified SHA-256 digest.'
+
+        - name: Reject a different attachment at the installed filename
+          block:
+            - name: Declare different content for the installed disk
+              ansible.builtin.include_role:
+                name: hybridops.app.gns3_images
+              vars:
+                gns3_images_items:
+                  - name: Selected QEMU disk
+                    filename: different.qcow2
+                    target_filename: selected.qcow2
+                    attachment_sha256: "{{ 'different disk' | hash('sha256') }}"
+
+            - name: Reject unexpected success
+              ansible.builtin.fail:
+                msg: The conflicting attachment was accepted.
+          rescue:
+            - name: Confirm the installed disk conflict
+              ansible.builtin.assert:
+                that:
+                  - >-
+                    ansible_failed_result.msg ==
+                    'An installed GNS3 disk has the same name but does not match the selected attachment.'
+
+        - name: Create a symlink to an installed disk
+          ansible.builtin.file:
+            src: "{{ gns3_images_qemu_dir }}/selected.qcow2"
+            dest: "{{ gns3_images_qemu_dir }}/linked.qcow2"
+            state: link
+
+        - name: Reject a symlink at the attachment destination
+          block:
+            - name: Declare an attachment at the symlink
+              ansible.builtin.include_role:
+                name: hybridops.app.gns3_images
+              vars:
+                gns3_images_items:
+                  - name: Linked QEMU disk
+                    filename: private.qcow2
+                    target_filename: linked.qcow2
+                    attachment_sha256: "{{ test_attachment_sha256 }}"
+
+            - name: Reject unexpected symlink reuse
+              ansible.builtin.fail:
+                msg: The disk symlink was accepted.
+          rescue:
+            - name: Confirm that the symlink was rejected before acquisition
+              ansible.builtin.assert:
+                that:
+                  - >-
+                    ansible_failed_result.msg ==
+                    'An installed GNS3 disk has the same name but does not match the selected attachment.'
 
         - name: Inspect QEMU image
           ansible.builtin.stat:
@@ -72,6 +183,12 @@
           ansible.builtin.stat:
             path: "{{ gns3_images_qemu_dir }}/BIGIP-11.6.0.0.0.401.qcow2"
           register: gns3_images_test_f5_system
+
+        - name: Inspect selected disk
+          ansible.builtin.stat:
+            path: "{{ gns3_images_qemu_dir }}/selected.qcow2"
+            checksum_algorithm: sha256
+          register: gns3_images_test_selected
 
         - name: Inspect F5 BIG-IP datastore disk
           ansible.builtin.stat:
@@ -103,8 +220,10 @@
               - gns3_images_test_f5_datastore.stat.isreg
               - not gns3_images_test_iourc.stat.exists
               - not gns3_images_test_iou_dir.stat.exists
-              - gns3_images_test_templates.json | length == 2
+              - gns3_images_test_templates.json | length == 3
+              - gns3_images_test_selected.stat.checksum == gns3_images_items[2].attachment_sha256
               - gns3_images_test_templates.json[0].template_type == 'qemu'
+              - gns3_images_test_templates.json[0].qemu_path == test_qemu_template.qemu_path
               - >-
                 gns3_images_test_templates.json
                 | selectattr('name', 'equalto', 'F5 BIG-IP 11.6')
@@ -112,6 +231,40 @@
                 | first
                 == 'BIGIP-11.6.0.0.0.401.DATASTOR.ALL.qcow2'
               - not gns3_images_results.iou_license_ready | bool
+
+        - name: Change the controller fixture after review
+          ansible.builtin.copy:
+            dest: "{{ gns3_images_attachment_dir }}/{{ gns3_images_items[2].attachment_sha256 }}"
+            content: changed-disk-fixture
+            mode: "0600"
+
+        - name: Reject changed attachment during acquisition
+          block:
+            - name: Try to acquire the changed file
+              ansible.builtin.include_role:
+                name: hybridops.app.gns3_images
+              vars:
+                gns3_images_items:
+                  - name: Changed QEMU disk
+                    filename: changed.qcow2
+                    attachment_sha256: "{{ test_attachment_sha256 }}"
+
+            - name: Fail if the changed file was accepted
+              ansible.builtin.fail:
+                msg: The changed attachment was accepted.
+          rescue:
+            - name: Confirm the checksum rejection
+              ansible.builtin.assert:
+                that: ansible_failed_result.msg == 'GNS3 image checksum does not match its declaration.'
+
+        - name: Verify changed disk was not installed
+          ansible.builtin.stat:
+            path: "{{ gns3_images_qemu_dir }}/changed.qcow2"
+          register: gns3_images_test_changed
+
+        - name: Require no installed changed disk
+          ansible.builtin.assert:
+            that: not gns3_images_test_changed.stat.exists
       always:
         - name: Stop mock GNS3 API
           ansible.builtin.uri:

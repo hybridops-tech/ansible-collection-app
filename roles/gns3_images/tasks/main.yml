@@ -15,7 +15,8 @@
     that:
       - item is mapping
       - item.name | default(item.label | default('')) | length > 0
-      - item.url | default('') | length > 0
+      - (item.url is defined) != (item.attachment_sha256 is defined)
+      - item.url is not defined or item.url | length > 0
       - item.filename is not defined or (item.filename | basename) == item.filename
       - item.name is not defined or (item.name | basename) == item.name
       - >-
@@ -23,7 +24,7 @@
         or item.checksum is match('^sha256:[0-9a-fA-F]{64}$')
       - item.type | default('qemu') in ['qemu', 'iou', 'iol']
     fail_msg: >-
-      Each GNS3 image requires a URL, a name or label, and a type of qemu,
+      Each GNS3 image requires one source, a name or label, and a type of qemu,
       iou, or iol. Filenames must be safe and checksums, when supplied, must
       use sha256:<64-hex-characters>.
   loop: "{{ gns3_images_items }}"
@@ -39,6 +40,25 @@
   loop_control:
     label: "{{ item.name | default('invalid image') }}"
   when: item.type | default('qemu') == 'qemu'
+
+- name: Validate GNS3 image attachments
+  vars:
+    attachment_source: "{{ item.filename | default('') }}"
+    attachment_target: "{{ item.target_filename | default(attachment_source) }}"
+  ansible.builtin.assert:
+    that:
+      - item.attachment_sha256 is match('^[0-9a-f]{64}$')
+      - item.type | default('qemu') == 'qemu'
+      - attachment_source is match('(?i)^.+\.(qcow2|iso)$')
+      - attachment_target | basename == attachment_target
+      - (attachment_target | splitext | last | lower) == (attachment_source | splitext | last | lower)
+      - item.checksum is not defined
+      - gns3_images_attachment_dir | default('') | length > 0
+    fail_msg: "Choose a QCOW2 or ISO attachment with matching filenames and a verified SHA-256 digest."
+  loop: "{{ gns3_images_items }}"
+  loop_control:
+    label: "{{ item.name | default('invalid image') }}"
+  when: item.attachment_sha256 is defined
 
 - name: Validate GNS3 IOU image declarations
   ansible.builtin.assert:
@@ -106,7 +126,8 @@
 - name: Detect whether GNS3 MEGA downloads are required
   ansible.builtin.set_fact:
     gns3_images_mega_requested: >-
-      {{ gns3_images_items | selectattr('url', 'search', 'mega.nz') | list | length > 0 }}
+      {{ gns3_images_items | selectattr('url', 'defined')
+         | selectattr('url', 'search', 'mega.nz') | list | length > 0 }}
 
 - name: Prepare MEGA image downloads
   when: gns3_images_mega_requested | bool

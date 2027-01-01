@@ -106,6 +106,9 @@ jobs:
           printf '  %s\n' "${LINT_TARGETS[@]}"
           ansible-lint -c .config/linters/ansible-lint.yml "${LINT_TARGETS[@]}"
 
+      - name: Verify GNS3 QEMU image acquisition
+        run: ansible-playbook roles/gns3_images/tests/qemu.yml
+
       - name: Verify Containerlab recovery export and import
         run: ansible-playbook roles/containerlab_recovery/tests/smoke.yml
 

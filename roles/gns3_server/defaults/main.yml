@@ -25,5 +25,5 @@ gns3_server_management_lease_file: "/var/lib/misc/dnsmasq.hybridops-gns3-managem
 gns3_server_management_access_ssh_user: "opsadmin"
 gns3_server_api_wait_timeout: 60
 gns3_server_package_versions:
-  jammy: "2.2.55~jammy2"
-  noble: "2.2.60~noble1"
+  jammy: "2.2.64~jammy1"
+  noble: "2.2.64~noble2"
