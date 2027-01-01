@@ -1,6 +1,7 @@
 ---
 # Installation
 eveng_force_reinstall: false
+eveng_reboot_after_install: false
 eveng_resource_profile: standard # minimal | standard | performance
 eveng_environment_name: ""
 
