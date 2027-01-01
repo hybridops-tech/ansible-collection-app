@@ -106,6 +106,9 @@ jobs:
           printf '  %s\n' "${LINT_TARGETS[@]}"
           ansible-lint -c .config/linters/ansible-lint.yml "${LINT_TARGETS[@]}"
 
+      - name: Verify EVE-NG install paths
+        run: python -m unittest discover -s roles/eveng/tests -p 'test_install_result.py'
+
       - name: Verify Containerlab recovery export and import
         run: ansible-playbook roles/containerlab_recovery/tests/smoke.yml
 

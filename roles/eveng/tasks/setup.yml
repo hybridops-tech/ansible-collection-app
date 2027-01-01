@@ -1,9 +1,8 @@
 ---
-# EVE-NG Community Edition deployment for Ubuntu 22.04
-# Ref: ADR-XXXX | HybridOps.Tech
-
 - name: Set deployment facts
   ansible.builtin.set_fact:
+    _eveng_community_version: "6.2.0-4"
+    _eveng_community_kernel: "6.7.5-eveng-6-ksm+"
     _eveng_hostname: "{{ eveng_hostname | default(inventory_hostname) | default('eve-ng') }}"
     _eveng_domain: "{{ eveng_domain | default('lab.local') }}"
 
@@ -20,6 +19,27 @@
     path: /opt/unetlab/html/api.php
   register: eveng_installed
 
+- name: Read installed packages
+  ansible.builtin.package_facts:
+    manager: apt
+
+- name: Verify existing EVE-NG edition and version
+  ansible.builtin.assert:
+    that:
+      - "'eve-ng-pro' not in ansible_facts.packages"
+      - >-
+        ansible_facts.packages.get('eve-ng', []) | map(attribute='version')
+        | difference([_eveng_community_version]) | length == 0
+      - not eveng_installed.stat.exists or 'eve-ng' in ansible_facts.packages
+    fail_msg: >-
+      This role requires EVE-NG Community {{ _eveng_community_version }} and does not replace existing editions.
+
+- name: Verify the running kernel before configuring an existing EVE-NG host
+  ansible.builtin.assert:
+    that: ansible_facts.kernel == _eveng_community_kernel
+    fail_msg: "Boot the existing EVE-NG host into {{ _eveng_community_kernel }} before applying this role."
+  when: eveng_installed.stat.exists
+
 - name: Set installation requirement flag
   ansible.builtin.set_fact:
     _eveng_install_required: "{{ eveng_force_reinstall | bool or not eveng_installed.stat.exists }}"
@@ -33,66 +53,56 @@
   notify: restart sshd
   when: _eveng_install_required | bool
 
-- name: Add EVE-NG GPG key
+- name: Create the APT keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the EVE-NG repository signing key
   ansible.builtin.get_url:
-    url: http://www.eve-ng.net/jammy/eczema@ecze.com.gpg.key
-    dest: /tmp/eve-ng.gpg.key
+    url: https://www.eve-ng.net/jammy/eczema@ecze.com.gpg.key
+    checksum: sha256:ceae3b3f4c616029f9b458b719f283667c12ff6f3588d9d30146c59b847c4e0b
+    dest: /etc/apt/keyrings/eve-ng-community.asc
+    owner: root
+    group: root
     mode: "0644"
-  when: _eveng_install_required | bool
-
-- name: Convert EVE-NG GPG key into keyring format
-  ansible.builtin.command:
-    argv:
-      - gpg
-      - --dearmor
-      - --yes
-      - --output
-      - /etc/apt/trusted.gpg.d/eve-ng.gpg
-      - /tmp/eve-ng.gpg.key
-  args:
-    creates: /etc/apt/trusted.gpg.d/eve-ng.gpg
-  when: _eveng_install_required | bool
-
-- name: Install software-properties-common
-  ansible.builtin.apt:
-    name: software-properties-common
-    state: present
-    update_cache: true
-  when: _eveng_install_required | bool
 
 - name: Configure EVE-NG repository
   ansible.builtin.copy:
-    content: "deb [arch=amd64] http://www.eve-ng.net/jammy jammy main\n"
+    content: >
+      deb [arch=amd64 signed-by=/etc/apt/keyrings/eve-ng-community.asc]
+      https://www.eve-ng.net/jammy jammy main
     dest: /etc/apt/sources.list.d/eve-ng.list
+    owner: root
+    group: root
     mode: '0644'
-  when: _eveng_install_required | bool
+
+- name: Pin EVE-NG Community
+  ansible.builtin.copy:
+    content: |
+      Package: eve-ng
+      Pin: version {{ _eveng_community_version }}
+      Pin-Priority: 990
+
+      Package: eve-ng eve-ng-pro
+      Pin: version *
+      Pin-Priority: -1
+    dest: /etc/apt/preferences.d/eve-ng-community
+    owner: root
+    group: root
+    mode: '0644'
 
 - name: Update apt cache
   ansible.builtin.apt:
     update_cache: true
   when: _eveng_install_required | bool
 
-- name: Install python2
-  ansible.builtin.apt:
-    name: python2
-    state: present
-  when: _eveng_install_required | bool
-
-- name: Install EVE-NG dependencies
-  ansible.builtin.apt:
-    name:
-      - eve-ng-pro-guacamole
-      - eve-ng-qemu
-    state: present
-    install_recommends: true
-  environment:
-    DEBIAN_FRONTEND: noninteractive
-  when: _eveng_install_required | bool
-  failed_when: false
-
 - name: Install EVE-NG package (blocking)
   ansible.builtin.apt:
-    name: eve-ng
+    name: "eve-ng={{ _eveng_community_version }}"
     state: present
     install_recommends: true
   environment:
@@ -100,11 +110,11 @@
   when:
     - _eveng_install_required | bool
     - not eveng_install_async | default(false) | bool
-  register: eveng_install
+  register: _eveng_install_blocking
 
 - name: Start EVE-NG package install (async)
   ansible.builtin.apt:
-    name: eve-ng
+    name: "eve-ng={{ _eveng_community_version }}"
     state: present
     install_recommends: true
   environment:
@@ -119,8 +129,8 @@
 - name: Wait for EVE-NG package install (async)
   ansible.builtin.async_status:
     jid: "{{ eveng_install_async_job.ansible_job_id }}"
-  register: eveng_install
-  until: eveng_install.finished
+  register: _eveng_install_async_result
+  until: _eveng_install_async_result.finished
   retries: "{{ (eveng_install_async_timeout // eveng_install_async_poll) | int }}"
   delay: "{{ eveng_install_async_poll }}"
   when:
@@ -128,9 +138,7 @@
     - eveng_install_async | default(false) | bool
 
 - name: Configure system
-  when:
-    - eveng_install is defined
-    - eveng_install is changed
+  when: _eveng_install_blocking is changed or _eveng_install_async_result is changed
   block:
     - name: Set root password
       ansible.builtin.command:
@@ -223,6 +231,44 @@
   ansible.builtin.fail:
     msg: "Installation failed - /opt/unetlab/html/api.php not found"
   when: not eveng_verified.stat.exists
+
+- name: Boot the Community kernel on a fresh guest
+  when:
+    - eveng_reboot_after_install | bool
+    - not eveng_installed.stat.exists
+    - ansible_facts.kernel != _eveng_community_kernel
+  block:
+    - name: Check Community boot files
+      ansible.builtin.stat:
+        path: "/boot/{{ item }}-{{ _eveng_community_kernel }}"
+        follow: true
+      loop: [vmlinuz, initrd.img]
+      register: _eveng_boot_files
+
+    - name: Require Community boot files before restarting
+      ansible.builtin.assert:
+        that: item.stat.isreg | default(false)
+        fail_msg: "The EVE-NG kernel boot files are incomplete. The guest was not restarted."
+      loop: "{{ _eveng_boot_files.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Restart the newly installed EVE-NG guest
+      ansible.builtin.reboot:
+        reboot_timeout: 300
+
+- name: Read the running EVE-NG kernel
+  ansible.builtin.command:
+    argv: [uname, -r]
+  register: _eveng_running_kernel
+  changed_when: false
+
+- name: Require the running Community kernel
+  ansible.builtin.assert:
+    that: _eveng_running_kernel.stdout == _eveng_community_kernel
+    fail_msg: >-
+      EVE-NG requires {{ _eveng_community_kernel }}; the host is running {{ _eveng_running_kernel.stdout }}.
+      Boot the Community kernel before continuing.
 
 - name: Configure Guacamole loopback transport
   block:

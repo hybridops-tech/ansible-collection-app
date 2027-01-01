@@ -24,6 +24,14 @@ This role provisions EVE-NG Community Edition with configurable resource profile
 
 ### Installation
 
+The role pins EVE-NG Community `6.2.0-4` on Ubuntu 22.04. The vendor has ended
+support for this edition. Use a private host; the role does not migrate to
+Freemium or Professional.
+
+The role verifies the running Community kernel before reporting readiness.
+Set `eveng_reboot_after_install: true` on a dedicated guest to allow one
+restart after the initial install. Existing installations are not restarted.
+
 ```yaml
 eveng_force_reinstall: false
 ```

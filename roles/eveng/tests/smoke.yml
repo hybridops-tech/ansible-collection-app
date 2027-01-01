@@ -2,5 +2,7 @@
 - name: Test eveng role
   hosts: cicd_test
   become: true  # Required: EVE-NG installation needs root privileges
+  vars:
+    eveng_reboot_after_install: true
   roles:
     - hybridops.app.eveng
